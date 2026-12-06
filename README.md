@@ -4,6 +4,15 @@
 
 在 DSH 网页版的右侧栏里加一个 **VS Code** 页签，由插件负责安装和运行本机的 VS Code Server（Microsoft 官方 web 构建），默认打开 DSH 的工作目录。
 
+## 使用场景
+
+- **AI 改代码，你当场把关**：AI 在对话里写文件，右侧 VS Code 自动刷新；用源码管理面板看 diff、回滚或直接改，不用切应用。
+- **手机上的完整 IDE**：微软市场全量扩展都能装（中文语言包、GitLens、Jupyter、Markdown 预览等），调试面板和内置终端都在。
+- **和 AI 共用一套环境**：内置终端就是同一个 shell，AI 装的依赖、配的变量，你敲命令立刻生效。
+- **Git 全流程在手机上完成**：暂存、提交、切分支、看历史，提交信息可以让 AI 写。
+- **临时起个服务自己看**：终端里 `python -m http.server`，再用 Simple Browser 打开 `localhost:8000`。
+- **每个对话独立页签**：切换会话不重载，打开的文件夹、未保存的编辑和终端都保留。
+
 ## 特性
 
 - 支持 Linux（x64 / arm64 / armhf / Alpine arm64）、macOS（Apple Silicon、Intel）和 Windows（x64 / arm64）：首次使用时自动下载对应平台的 VS Code Server，之后随引擎启动、随引擎停止。
@@ -54,6 +63,15 @@
 # English
 
 Adds a **VS Code** tab to the DSH Web right sidebar. The plugin installs and runs a local VS Code Server (Microsoft's web build) and opens the DSH working directory in it.
+
+## Use cases
+
+- **Review what the AI writes, live**: files the agent edits refresh in the editor beside the conversation; use the Source Control panel to inspect diffs, revert, or fix by hand.
+- **A full IDE on the phone**: install any extension from the Microsoft marketplace (language packs, GitLens, Jupyter, Markdown preview) and use the debug panel and integrated terminal.
+- **One environment with the agent**: the integrated terminal is the same shell, so dependencies and variables the agent installs are immediately available.
+- **Git end to end on the phone**: stage, commit, branch, and browse history; let the agent write the commit message.
+- **Spin up a local service to look at**: run `python -m http.server` in the terminal and open `localhost:8000` in Simple Browser.
+- **One tab per conversation**: switching sessions keeps the open folder, unsaved edits, and terminals.
 
 ## Features
 

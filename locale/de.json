@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "VS Code",
-    "description": "Öffnet den VS Code-Editor in der rechten Seitenleiste der Web-Version; lädt bei der ersten Nutzung einen lokalen VS Code Server herunter und verwaltet ihn."
+    "description": "Prüfe die Änderungen der KI in VS Code neben dem Gespräch: Editor, Terminal und Git an einem Ort."
   }
 }

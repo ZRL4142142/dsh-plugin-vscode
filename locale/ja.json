@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "VS Code",
-    "description": "Web 版の右サイドバーで VS Code エディターを開きます。初回利用時にローカルの VS Code Server をダウンロードして管理します。"
+    "description": "AI の編集を会話の横の VS Code で確認。エディター、ターミナル、Git を 1 か所で。"
   }
 }

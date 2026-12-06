@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-vscode",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "VS Code Web tab in the DSH right sidebar; installs and manages a local VS Code Server for Linux, macOS, and Windows.",
   "license": "MIT",
   "author": "ZRL4142142",
@@ -47,11 +47,15 @@
     "NOTICE"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-sidebar-right"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
     }
   }
 }
