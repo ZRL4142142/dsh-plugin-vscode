@@ -1,0 +1,475 @@
+/**
+ * Host half of the VS Code plugin.
+ *
+ * Owns one local VS Code Server (Microsoft's web build) behind a persisted
+ * connection token. The server is installed on first use: downloaded for this
+ * OS and architecture, unpacked under the plugin's data directory, then started
+ * as the engine runs and stopped with it. Browser pages learn the connection
+ * facts only through the index injection the Web GUI renders for authenticated
+ * peers; the two HTTP routes carry status and accept actions, never the token.
+ */
+import { randomBytes } from "node:crypto";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import z from "@deepseek-ai/schemastery";
+import { archiveName, detectPlatform, downloadUrl } from "./lib/platform.js";
+import { download, extract } from "./lib/download.js";
+import {
+	buildUrl,
+	forgetPid,
+	killTree,
+	launchServer,
+	probeAdoptable,
+	rememberPid,
+	runningServerPid,
+	scrubbedEnv,
+	waitGone,
+} from "./lib/server.js";
+
+export const inject = ["webServer"];
+
+/** Settings the plugin details page shows; every field has a default. */
+export const Config = z.object({
+	folder: z.string().default("").description("Folder the editor opens; empty uses the DSH default working directory."),
+	host: z.string().default("auto").description("Listen address; auto follows the DSH web server."),
+	port: z.natural().min(1).max(65535).default(18080).description("Listen port."),
+	dataDir: z.string().default("").description("Directory for the downloaded server, token, and logs; empty uses the OS user-data directory."),
+	serverDir: z.string().default("").description("Existing VS Code Server directory to use instead of downloading."),
+	downloadBase: z.string().default("https://update.code.visualstudio.com").description("Download origin; may be a mirror."),
+	quality: z.union([z.const("stable"), z.const("insider")]).default("stable").description("VS Code release channel."),
+	serverBasePath: z.string().default("/").description("Base path the server is served under."),
+	telemetryLevel: z.union([z.const("off"), z.const("crash"), z.const("error"), z.const("all")]).default("off").description("Telemetry level passed to VS Code Server."),
+	acceptLicenseTerms: z.boolean().default(false).description("Skip the in-tab license prompt by accepting the VS Code Server terms here."),
+	autoStart: z.boolean().default(false).description("Start the server with the engine instead of on first use."),
+	autoDownload: z.boolean().default(true).description("Download automatically on first use; otherwise ask in the tab."),
+	autoRestart: z.boolean().default(true).description("Restart the server after an unexpected exit."),
+});
+
+const HEALTH_PATH = "/dsh-vscode/health";
+const START_PATH = "/dsh-vscode/start";
+const GLOBAL_NAME = "__DSH_VSCODE_CONFIG__";
+const LICENSE_URL = "https://aka.ms/vscode-server-license";
+const PRIVACY_URL = "https://privacy.microsoft.com/en-us/privacystatement";
+const STATE_FILE = "state.json";
+const TOKEN_FILE = "connection-token";
+const LOG_FILE = "dsh-vscode.log";
+const MAX_RESTARTS = 5;
+const RESTART_DELAY_MS = 2000;
+/** Statuses a user action can resume with another boot. */
+const RETRYABLE_STATUS = new Set(["failed", "missing", "needs-license"]);
+const TELEMETRY_LEVELS = ["off", "crash", "error", "all"];
+const QUALITIES = ["stable", "insider"];
+
+const str = (value, fallback) =>
+	typeof value === "string" && value.trim() !== "" ? value.trim() : fallback;
+const int = (value, fallback) =>
+	Number.isInteger(value) && value > 0 && value < 65536 ? value : fallback;
+
+/** Plugin data directory that follows each OS convention. */
+function defaultDataDir() {
+	const home = homedir();
+	if (process.platform === "darwin") {
+		return path.join(home, "Library", "Application Support", "dsh-vscode");
+	}
+	if (process.platform === "win32") {
+		return path.join(process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local"), "dsh-vscode");
+	}
+	return path.join(process.env.XDG_DATA_HOME ?? path.join(home, ".local", "share"), "dsh-vscode");
+}
+
+/** Normalize a base path the way the server does: leading slash, no trailing slash. */
+function normalizeBasePath(value) {
+	if (value === "/" || value === "") return "/";
+	const withLead = value.startsWith("/") ? value : `/${value}`;
+	return withLead.endsWith("/") ? withLead.slice(0, -1) : withLead;
+}
+
+/** The host name browsers use to reach the Web GUI, from its own origin. */
+function webServerHost(ctx) {
+	try {
+		return new URL(ctx.webServer.getOrigin()).hostname;
+	} catch {}
+	return typeof ctx.webServer?.host === "string" ? ctx.webServer.host : "";
+}
+
+function resolveConfig(raw, ctx) {
+	const dataDir = str(raw.dataDir, defaultDataDir());
+	const userServerDir = str(raw.serverDir, "");
+	let host = str(raw.host, "auto");
+	if (host === "auto") host = webServerHost(ctx) || "127.0.0.1";
+	const quality = str(raw.quality, "stable");
+	const telemetryLevel = str(raw.telemetryLevel, "off");
+	return {
+		platform: detectPlatform(),
+		dataDir,
+		serverDir: userServerDir !== "" ? userServerDir : path.join(dataDir, "server"),
+		userServerDir: userServerDir !== "",
+		serverDataDir: path.join(dataDir, "vscode-data"),
+		host,
+		port: int(raw.port, 18080),
+		basePath: normalizeBasePath(str(raw.serverBasePath, "/")),
+		folder: str(raw.folder, "") || ctx.get?.("workingDirectory")?.defaultDirectory || homedir(),
+		downloadBase: str(raw.downloadBase, "https://update.code.visualstudio.com"),
+		quality: QUALITIES.includes(quality) ? quality : "stable",
+		telemetryLevel: TELEMETRY_LEVELS.includes(telemetryLevel) ? telemetryLevel : "off",
+		acceptLicenseTerms: raw.acceptLicenseTerms === true,
+		autoStart: raw.autoStart === true,
+		autoDownload: raw.autoDownload !== false,
+		autoRestart: raw.autoRestart !== false,
+	};
+}
+
+function readJson(file) {
+	try {
+		return JSON.parse(readFileSync(file, "utf8"));
+	} catch {
+		return {};
+	}
+}
+
+function writeJson(file, value) {
+	try {
+		writeFileSync(file, `${JSON.stringify(value, null, "\t")}\n`);
+	} catch {}
+}
+
+/** Return the persisted token, creating it on first use. */
+function ensureToken(dataDir) {
+	mkdirSync(dataDir, { recursive: true });
+	const file = path.join(dataDir, TOKEN_FILE);
+	if (existsSync(file)) {
+		const existing = readFileSync(file, "utf8").trim();
+		if (existing.length >= 16) return { file, token: existing };
+	}
+	const token = randomBytes(24).toString("hex");
+	writeFileSync(file, `${token}\n`, { mode: 0o600 });
+	return { file, token };
+}
+
+/** Append-only log that rolls over once it grows past 512 KiB. */
+function openLog(dataDir) {
+	const file = path.join(dataDir, LOG_FILE);
+	try {
+		if (existsSync(file) && statSync(file).size > 512 * 1024) renameSync(file, `${file}.1`);
+	} catch {}
+	return (line) => {
+		try {
+			appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+		} catch {}
+	};
+}
+
+/** Read the JSON body of a small POST. */
+function readJsonBody(req) {
+	return new Promise((resolve) => {
+		let text = "";
+		req.setEncoding("utf8");
+		req.on("data", (chunk) => {
+			if (text.length < 8192) text += chunk;
+		});
+		req.on("end", () => {
+			try {
+				resolve(text === "" ? {} : JSON.parse(text));
+			} catch {
+				resolve({});
+			}
+		});
+		req.on("error", () => resolve({}));
+	});
+}
+
+/**
+ * Register the status and start routes, the page injection, and the server
+ * lifecycle. Nothing is downloaded or started until a page asks for it
+ * (or `autoStart` is set).
+ * @param ctx - Host context carrying the Web GUI's HTTP carrier.
+ * @param rawConfig - Row config; see README.md for every field.
+ */
+export function apply(ctx, rawConfig) {
+	const config = resolveConfig(rawConfig || {}, ctx);
+	mkdirSync(config.dataDir, { recursive: true });
+	const token = ensureToken(config.dataDir);
+	const log = openLog(config.dataDir);
+	log(`plugin activated; server ${config.userServerDir ? "from" : "in"} ${config.serverDir}, platform ${config.platform.label}${config.platform.supported ? "" : " (unsupported)"}`);
+	const stateFile = path.join(config.dataDir, STATE_FILE);
+	const server = {
+		serverDir: config.serverDir,
+		nodeBin: config.platform.nodeBin,
+		host: config.host,
+		port: config.port,
+		basePath: config.basePath,
+		tokenFile: token.file,
+		dataDir: config.serverDataDir,
+		telemetryLevel: config.telemetryLevel,
+		acceptLicenseTerms: config.acceptLicenseTerms,
+	};
+	const state = {
+		status: "idle",
+		message: "",
+		received: 0,
+		total: undefined,
+		version: undefined,
+		restarts: 0,
+	};
+	let child;
+	let ownedPid;
+	let timer;
+	let disposed = false;
+	let booting;
+	let downloadAllowed = false;
+	const downloads = new AbortController();
+
+	const setStatus = (status, message = "") => {
+		state.status = status;
+		state.message = message;
+		if (message !== "") log(`${status}: ${message}`);
+		else log(`status: ${status}`);
+	};
+
+	const readVersion = () => {
+		const product = readJson(path.join(config.serverDir, "product.json"));
+		state.version = typeof product.version === "string" ? product.version : undefined;
+		return typeof product.commit === "string" ? product.commit : undefined;
+	};
+
+	/** Download and unpack the server unless an installation already exists. */
+	const ensureInstalled = async () => {
+		if (existsSync(path.join(config.serverDir, "out", "server-main.js"))) {
+			readVersion();
+			return true;
+		}
+		if (config.userServerDir) {
+			setStatus("failed", `VS Code Server not found at ${config.serverDir}`);
+			return false;
+		}
+		if (!config.autoDownload && !downloadAllowed) {
+			setStatus("missing");
+			return false;
+		}
+		const { platform } = config;
+		const archivePath = path.join(
+			config.dataDir,
+			"download",
+			archiveName(platform.build, platform.archive),
+		);
+		try {
+			setStatus("downloading");
+			log(`downloading ${downloadUrl(config.downloadBase, platform.build, config.quality)}`);
+			state.received = 0;
+			state.total = undefined;
+			await download(downloadUrl(config.downloadBase, platform.build, config.quality), archivePath, {
+				signal: downloads.signal,
+				onProgress: ({ received, total }) => {
+					state.received = received;
+					state.total = total;
+				},
+			});
+			if (disposed) return false;
+			setStatus("extracting");
+			await extract(archivePath, platform.archive, config.serverDir);
+			rmSync(archivePath, { force: true });
+		} catch (error) {
+			rmSync(archivePath, { force: true });
+			if (disposed) return false;
+			setStatus("failed", error?.message ?? String(error));
+			return false;
+		}
+		const commit = readVersion();
+		writeJson(stateFile, { ...readJson(stateFile), version: state.version, commit });
+		return true;
+	};
+
+	const spawnServer = () => {
+		state.restarts = 0;
+		child = launchServer(server, scrubbedEnv());
+		ownedPid = child.pid;
+		rememberPid(config.dataDir, child.pid);
+		log(`starting pid ${child.pid} on ${config.host}:${config.port}`);
+		for (const stream of [child.stdout, child.stderr]) {
+			stream.setEncoding("utf8");
+			let pending = "";
+			stream.on("data", (chunk) => {
+				pending += chunk;
+				let index;
+				while ((index = pending.indexOf("\n")) >= 0) {
+					recordLine(pending.slice(0, index));
+					pending = pending.slice(index + 1);
+				}
+			});
+			stream.on("end", () => recordLine(pending));
+		}
+		child.on("error", (error) => setStatus("failed", `cannot start VS Code Server: ${error.message}`));
+		child.on("exit", (code, signal) => {
+			log(`exited: code=${code} signal=${signal}`);
+			child = undefined;
+			if (disposed) return;
+			if (!config.autoRestart || state.restarts >= MAX_RESTARTS) {
+				setStatus("failed", `VS Code Server exited (code ${code ?? "none"}, signal ${signal ?? "none"}); see ${path.join(config.dataDir, LOG_FILE)}`);
+				return;
+			}
+			state.restarts += 1;
+			timer = setTimeout(() => {
+				timer = undefined;
+				if (!disposed) spawnServer();
+			}, RESTART_DELAY_MS);
+		});
+	};
+
+	const recordLine = (line) => {
+		const text = line.trimEnd();
+		if (text === "") return;
+		log(text);
+		if (text.includes("Extension host agent listening on")) {
+			state.restarts = 0;
+			state.message = "";
+			setStatus("ready");
+		}
+	};
+
+	/** Start the server, or adopt a healthy one a previous engine left behind. */
+	const startOrAdopt = async () => {
+		if (disposed) return;
+		setStatus("starting");
+		if (await probeAdoptable(server, token.token)) {
+			ownedPid = runningServerPid(config.dataDir, config.serverDir);
+			log(`adopting server already listening on ${config.port}${ownedPid ? ` (pid ${ownedPid})` : ""}`);
+			setStatus("ready");
+			return;
+		}
+		const stale = runningServerPid(config.dataDir, config.serverDir);
+		if (stale !== undefined) {
+			log(`stopping stale server pid ${stale}`);
+			killTree(stale, "SIGTERM");
+			if (!(await waitGone(stale, 5000))) killTree(stale, "SIGKILL");
+		}
+		if (disposed) return;
+		spawnServer();
+	};
+
+	const boot = async () => {
+		const { platform } = config;
+		if (!config.userServerDir && !platform.supported) {
+			setStatus("unsupported", platform.label);
+			return;
+		}
+		const accepted = config.acceptLicenseTerms || readJson(stateFile).licenseAccepted === true;
+		if (!accepted) {
+			setStatus("needs-license");
+			return;
+		}
+		// The server itself must be told the terms are accepted; the tab's
+		// confirmation and `acceptLicenseTerms` are the two ways to have done so.
+		server.acceptLicenseTerms = true;
+		if (disposed || !(await ensureInstalled())) return;
+		await startOrAdopt();
+	};
+
+	/** Run the boot sequence once; `retry` re-runs it from a status that waits for the user. */
+	const ensureStarted = (retry = false) => {
+		if (retry && RETRYABLE_STATUS.has(state.status)) {
+			booting = undefined;
+			state.status = "idle";
+		}
+		booting ??= boot().catch((error) => setStatus("failed", error?.message ?? String(error)));
+		return booting;
+	};
+
+	const respond = (req, res, status, body) => {
+		const payload = JSON.stringify(body);
+		res.writeHead(status, {
+			"content-type": "application/json; charset=utf-8",
+			"cache-control": "no-store",
+			"content-length": String(Buffer.byteLength(payload)),
+		});
+		res.end(req.method === "HEAD" ? undefined : payload);
+	};
+
+	const snapshot = () => ({
+		status: state.status,
+		message: state.message,
+		received: state.received,
+		total: state.total,
+		version: state.version,
+	});
+
+	ctx.on("webserver/index-inject", (table) => {
+		table.push({
+			kind: "global",
+			name: GLOBAL_NAME,
+			value: {
+				healthPath: HEALTH_PATH,
+				startPath: START_PATH,
+				port: config.port,
+				token: token.token,
+				basePath: config.basePath,
+				folder: config.folder,
+				fallbackHost: webServerHost(ctx) || "127.0.0.1",
+				licenseUrl: LICENSE_URL,
+				privacyUrl: PRIVACY_URL,
+			},
+		});
+	});
+
+	ctx.effect(() => ctx.webServer.register({
+		kind: "exact",
+		path: HEALTH_PATH,
+		handler: (req, res) => {
+			if (req.method !== "GET" && req.method !== "HEAD") {
+				res.writeHead(405, { allow: "GET, HEAD" });
+				res.end();
+				return;
+			}
+			void ensureStarted();
+			respond(req, res, 200, snapshot());
+		},
+	}), "dsh-vscode: health route");
+
+	ctx.effect(() => ctx.webServer.register({
+		kind: "exact",
+		path: START_PATH,
+		handler: async (req, res) => {
+			if (req.method !== "POST") {
+				res.writeHead(405, { allow: "POST" });
+				res.end();
+				return;
+			}
+			const body = await readJsonBody(req);
+			if (body.acceptLicense === true) {
+				writeJson(stateFile, { ...readJson(stateFile), licenseAccepted: true });
+			}
+			if (body.download === true) downloadAllowed = true;
+			// Boot runs in the background; the response carries the status reached so far
+			// and the page keeps polling, so a long download never holds the request.
+			void ensureStarted(body.retry === true || body.acceptLicense === true || body.download === true);
+			respond(req, res, 200, snapshot());
+		},
+	}), "dsh-vscode: start route");
+
+	ctx.effect(() => {
+		if (config.autoStart) void ensureStarted();
+		return () => {
+			disposed = true;
+			downloads.abort();
+			if (timer !== undefined) clearTimeout(timer);
+			state.status = "idle";
+			forgetPid(config.dataDir);
+			const pid = child?.pid ?? ownedPid;
+			child = undefined;
+			if (pid === undefined) return;
+			log(`stopping pid ${pid}`);
+			killTree(pid, "SIGTERM");
+			const hard = setTimeout(() => killTree(pid, "SIGKILL"), 5000);
+			hard.unref?.();
+		};
+	}, "dsh-vscode: server lifecycle");
+}

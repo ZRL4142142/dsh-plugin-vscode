@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "VS Code",
+    "description": "在网页版右侧栏里打开 VS Code 编辑器；首次使用时自动下载并管理本机的 VS Code Server。"
+  }
+}

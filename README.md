@@ -1,0 +1,99 @@
+# dsh-plugin-vscode
+
+**中文** | [English](#english)
+
+在 DSH 网页版的右侧栏里加一个 **VS Code** 页签，由插件负责安装和运行本机的 VS Code Server（Microsoft 官方 web 构建），默认打开 DSH 的工作目录。
+
+## 特性
+
+- 支持 Linux（x64 / arm64 / armhf / Alpine arm64）、macOS（Apple Silicon、Intel）和 Windows（x64 / arm64）：首次使用时自动下载对应平台的 VS Code Server，之后随引擎启动、随引擎停止。
+- 首次使用前在页签里展示 Microsoft 的许可条款，由用户点击确认后才下载。
+- 服务只监听本机回环地址（默认），用随机连接令牌保护；令牌只注入给已登录的 DSH 页面。
+- 下载和解压进度、失败原因和重试都在页签里显示。
+
+## 使用
+
+1. 安装插件后打开任意对话，展开右侧栏，在引导页点 **VS Code**。
+2. 首次会提示接受许可条款，点「同意并继续」后开始下载（约 250 MB）。
+3. 下载完成后自动启动并打开编辑器；第一次会询问是否信任文件夹。
+
+## 配置
+
+插件声明了配置结构，可以在 App 的插件详情里直接修改（开关、选项和输入框），也可以写进 `cordis.patch.yml` 里该行的 `config`。下面字段都有默认值：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `folder` | DSH 默认工作目录 | 编辑器打开的目录 |
+| `host` | `auto` | 监听地址；`auto` 跟随 DSH 网页服务器的地址 |
+| `port` | `18080` | 监听端口 |
+| `dataDir` | 系统用户数据目录下的 `dsh-vscode` | 下载的服务、令牌、日志所在目录 |
+| `serverDir` | 自动 | 指定已有的 VS Code Server 目录，则不再下载 |
+| `downloadBase` | `https://update.code.visualstudio.com` | 下载源，可换成镜像 |
+| `quality` | `stable` | `stable` 或 `insider` |
+| `telemetryLevel` | `off` | 传给 VS Code Server 的遥测级别 |
+| `acceptLicenseTerms` | `false` | 设为 `true` 则跳过页签里的许可确认 |
+| `autoStart` | `false` | 设为 `true` 则随引擎启动服务，而不是等打开页签 |
+| `autoDownload` | `true` | 设为 `false` 则只提示，由用户点击下载 |
+| `autoRestart` | `true` | 服务异常退出后自动重启（最多 5 次） |
+
+## 已知限制
+
+- VS Code Server 只提供 HTTP；DSH 网页版如果配置了 HTTPS，浏览器会拦截混合内容。
+- 通过 SSH / DSH Remote 连接远程主机时，服务运行在远程主机上，浏览器无法直接访问它的回环地址。
+- 编辑器主题由 VS Code 自己决定，不跟随 DSH 的明暗切换。
+- 日志在 `<dataDir>/dsh-vscode.log`。
+
+## 许可
+
+插件代码以 MIT 许可发布（见 `LICENSE`）。VS Code Server 不包含在插件里，由插件在首次使用时从 Microsoft 下载，适用 [VS Code Server 许可条款](https://aka.ms/vscode-server-license)（见 `NOTICE`）。
+
+---
+
+<a id="english"></a>
+
+# English
+
+Adds a **VS Code** tab to the DSH Web right sidebar. The plugin installs and runs a local VS Code Server (Microsoft's web build) and opens the DSH working directory in it.
+
+## Features
+
+- Linux (x64 / arm64 / armhf / Alpine arm64), macOS (Apple Silicon and Intel), and Windows (x64 / arm64): the matching VS Code Server is downloaded on first use, then started and stopped with the engine.
+- The tab shows Microsoft's license terms before the first download; nothing is downloaded until the user agrees.
+- The server listens on loopback by default behind a random connection token that only authenticated DSH pages receive.
+- Download and extraction progress, failure reasons, and retry are shown in the tab.
+
+## Use
+
+1. Open a conversation, expand the right sidebar, and choose **VS Code** on the guide page.
+2. Accept the license terms when prompted; the download (about 250 MB) starts.
+3. The editor opens once the server is up; VS Code asks whether to trust the folder on first open.
+
+## Configuration
+
+The plugin declares its config schema, so every field can be edited in the app's plugin details page or written to the plugin row's `config`. All fields have defaults:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `folder` | DSH default working directory | Folder the editor opens |
+| `host` | `auto` | Listen address; `auto` follows the DSH web server |
+| `port` | `18080` | Listen port |
+| `dataDir` | `dsh-vscode` under the OS user-data directory | Server download, token, and logs |
+| `serverDir` | automatic | Use an existing VS Code Server instead of downloading |
+| `downloadBase` | `https://update.code.visualstudio.com` | Download origin; may be a mirror |
+| `quality` | `stable` | `stable` or `insider` |
+| `telemetryLevel` | `off` | Telemetry level passed to the server |
+| `acceptLicenseTerms` | `false` | `true` skips the in-tab license prompt |
+| `autoStart` | `false` | `true` starts the server with the engine instead of on first use |
+| `autoDownload` | `true` | `false` asks before downloading |
+| `autoRestart` | `true` | Restart the server after an unexpected exit (up to 5 times) |
+
+## Known limitations
+
+- The server speaks HTTP only; an HTTPS DSH Web deployment blocks it as mixed content.
+- Over SSH or DSH Remote the server runs on the remote host, where the browser cannot reach its loopback address.
+- The editor theme follows VS Code, not the DSH theme.
+- Logs: `<dataDir>/dsh-vscode.log`.
+
+## License
+
+The plugin code is MIT (`LICENSE`). VS Code Server is not bundled; the plugin downloads it from Microsoft on first use under the [VS Code Server license terms](https://aka.ms/vscode-server-license) (see `NOTICE`).

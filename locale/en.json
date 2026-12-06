@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "VS Code",
+    "description": "Opens the VS Code editor in the Web right sidebar; downloads and manages a local VS Code Server on first use."
+  }
+}
