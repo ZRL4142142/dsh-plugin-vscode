@@ -26,6 +26,10 @@
 2. 首次会提示接受许可条款，点「同意并继续」后开始下载（约 250 MB）。
 3. 下载完成后自动启动并打开编辑器；第一次会询问是否信任文件夹。
 
+## 语言包与版本
+
+插件会读取 VS Code 的扩展目录，检查已安装语言包的版本（如 `1.148.x`）是否与当前 VS Code（如 `1.149.0`）匹配。不匹配时编辑器上方会出现一条提示，日志里也会记录一条警告：语言包比 VS Code 慢一个版本时，界面文字会错位成别的词、`{0}` 占位符也不会被替换。处理方式是等官方发布对应版本的语言包并在扩展里更新，或先禁用它。
+
 ## 配置
 
 插件声明了配置结构，可以在 App 的插件详情里直接修改（开关、选项和输入框），也可以写进 `cordis.patch.yml` 里该行的 `config`。下面字段都有默认值：
@@ -85,6 +89,10 @@ Adds a **VS Code** tab to the DSH Web right sidebar. The plugin installs and run
 1. Open a conversation, expand the right sidebar, and choose **VS Code** on the guide page.
 2. Accept the license terms when prompted; the download (about 250 MB) starts.
 3. The editor opens once the server is up; VS Code asks whether to trust the folder on first open.
+
+## Language packs and versions
+
+The plugin reads VS Code's extension directory and checks whether each installed language pack (for example `1.148.x`) matches the running VS Code (for example `1.149.0`). On a mismatch it shows a notice above the editor and writes one warning to the log: a language pack one release behind VS Code produces wrong labels and unresolved `{0}` placeholders. Wait for the matching language pack release and update it in Extensions, or disable it for now.
 
 ## Configuration
 

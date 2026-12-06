@@ -42,6 +42,8 @@ window.__ModuleLoader__.load({
 			"failed.retry": "重试",
 			"stale": "页面还没拿到 VS Code 的连接信息，请刷新页面",
 			"actionFailed": "操作没成功，请再试一次",
+			"langPack.mismatch": "语言包 {pack} 与 VS Code {server} 不匹配，界面文字可能错乱。可在扩展里禁用它，或等它出 {server} 版本。",
+			"langPack.dismiss": "知道了",
 			"progress": "{received} / {total}",
 		};
 		const en = {
@@ -65,6 +67,8 @@ window.__ModuleLoader__.load({
 			"failed.retry": "Retry",
 			"stale": "This page has no VS Code connection details yet; reload the page",
 			"actionFailed": "That did not work; try again",
+			"langPack.mismatch": "Language pack {pack} does not match VS Code {server}; interface text may be wrong. Disable it in Extensions or wait for its {server} version.",
+			"langPack.dismiss": "Dismiss",
 			"progress": "{received} / {total}",
 		};
 
@@ -245,6 +249,7 @@ window.__ModuleLoader__.load({
 			const [health, resume] = useHealth(config, tab.visible !== false);
 			const [epoch, setEpoch] = useState(0);
 			const [actionError, setActionError] = useState(false);
+			const [noticeDismissed, setNoticeDismissed] = useState(false);
 			// Desktop serves the app from its own scheme, where the health route may
 			// be unreachable; after a grace period let the editor frame try anyway.
 			const [fallback, setFallback] = useState(false);
@@ -267,21 +272,55 @@ window.__ModuleLoader__.load({
 				[tab.actions],
 			);
 
+			const mismatched = (health.languagePacks || []).filter((pack) => !pack.matches);
+			const notice = mismatched.length > 0 && !noticeDismissed
+				? h(
+						"div",
+						{
+							key: "notice",
+							role: "status",
+							style: {
+								display: "flex",
+								alignItems: "flex-start",
+								gap: 8,
+								padding: "8px 12px",
+								fontSize: 12,
+								lineHeight: 1.5,
+								color: "var(--dsw-alias-label-secondary)",
+								background: "var(--dsw-alias-bg-layer-2)",
+								borderBottom: "1px solid var(--dsw-alias-border-l3)",
+							},
+						},
+						h("div", { style: { flex: 1 } }, t("langPack.mismatch", { pack: mismatched[0].version, server: health.version || "" })),
+						h(
+							"button",
+							{
+								type: "button",
+								style: { ...button, padding: "2px 8px", fontSize: 12 },
+								onClick: () => setNoticeDismissed(true),
+							},
+							t("langPack.dismiss"),
+						),
+					)
+				: null;
+
 			if (status === "ready" && config) {
-				return h("iframe", {
+				const frame = h("iframe", {
 					key: epoch,
 					title: t("title"),
 					src: workbenchUrl(config, tab.navigation?.params?.folder || config.folder),
 					allow: "clipboard-read; clipboard-write; fullscreen; autoplay",
 					referrerPolicy: "no-referrer",
 					style: {
+						flex: 1,
+						minHeight: 0,
 						width: "100%",
-						height: "100%",
 						border: 0,
 						display: "block",
 						background: "var(--dsw-alias-bg-base)",
 					},
 				});
+				return h("div", { style: { display: "flex", flexDirection: "column", height: "100%", minHeight: 0 } }, notice, frame);
 			}
 
 			let content;

@@ -72,6 +72,41 @@ const RETRYABLE_STATUS = new Set(["failed", "missing", "needs-license"]);
 const TELEMETRY_LEVELS = ["off", "crash", "error", "all"];
 const QUALITIES = ["stable", "insider"];
 
+/** "1.148.2026120321" -> "1.148"; undefined when the version is not three parts. */
+function majorMinor(version) {
+	if (typeof version !== "string") return undefined;
+	const parts = version.split(".");
+	return parts.length >= 2 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])
+		? `${parts[0]}.${parts[1]}`
+		: undefined;
+}
+
+/** Language packs installed for this server, with whether each matches its version. */
+function readLanguagePacks(dataDir, serverVersion) {
+	const packs = [];
+	const wanted = majorMinor(serverVersion);
+	let entries = [];
+	try {
+		entries = readdirSync(path.join(dataDir, "extensions"), { withFileTypes: true });
+	} catch {
+		return packs;
+	}
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		const manifest = readJson(path.join(dataDir, "extensions", entry.name, "package.json"));
+		const localizations = manifest?.contributes?.localizations;
+		if (!Array.isArray(localizations) || localizations.length === 0) continue;
+		const version = typeof manifest.version === "string" ? manifest.version : "";
+		const packMinor = majorMinor(version);
+		packs.push({
+			id: [manifest.publisher, manifest.name].filter(Boolean).join(".") || entry.name,
+			version,
+			matches: wanted !== undefined && packMinor === wanted,
+		});
+	}
+	return packs;
+}
+
 const str = (value, fallback) =>
 	typeof value === "string" && value.trim() !== "" ? value.trim() : fallback;
 const int = (value, fallback) =>
@@ -224,6 +259,7 @@ export function apply(ctx, rawConfig) {
 		restarts: 0,
 		lastError: "",
 		noRestart: false,
+		languagePacks: [],
 	};
 	let child;
 	let ownedPid;
@@ -259,6 +295,12 @@ export function apply(ctx, rawConfig) {
 	const readVersion = () => {
 		const product = readJson(path.join(config.serverDir, "product.json"));
 		state.version = typeof product.version === "string" ? product.version : undefined;
+		state.languagePacks = readLanguagePacks(config.serverDataDir, state.version);
+		for (const pack of state.languagePacks) {
+			if (!pack.matches) {
+				log(`language pack ${pack.id} ${pack.version} does not match VS Code ${state.version}; interface text may be wrong`);
+			}
+		}
 		return typeof product.commit === "string" ? product.commit : undefined;
 	};
 
@@ -468,6 +510,7 @@ export function apply(ctx, rawConfig) {
 		received: state.received,
 		total: state.total,
 		version: state.version,
+		languagePacks: state.languagePacks,
 	});
 
 	ctx.on("webserver/index-inject", (table) => {

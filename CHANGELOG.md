@@ -1,5 +1,9 @@
 # 更新记录
 
+## 1.1.0
+
+- 新增：检查已安装语言包的版本与 VS Code 是否匹配，不匹配时在编辑器上方提示并写日志（语言包落后一个版本会让界面文字错位、`{0}` 不被替换）。
+
 ## 1.0.2
 
 - 修复：端口被占用时页签一直停在「正在启动」。现在 VS Code Server 的 `EADDRINUSE` 会直接报「端口已被占用」，不再重试，也不会留下僵留进程。
@@ -21,6 +25,10 @@
 ---
 
 # Changelog
+
+## 1.1.0
+
+- New: compares installed language pack versions with VS Code and shows a notice above the editor (plus one log warning) when they differ; a language pack one release behind garbles labels and leaves `{0}` placeholders.
 
 ## 1.0.2
 
