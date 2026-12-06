@@ -3,6 +3,15 @@
   "version": "1.0.0",
   "description": "VS Code Web tab in the DSH right sidebar; installs and manages a local VS Code Server for Linux, macOS, and Windows.",
   "license": "MIT",
+  "author": "ZRL4142142",
+  "homepage": "https://github.com/ZRL4142142/dsh-plugin-vscode",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZRL4142142/dsh-plugin-vscode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ZRL4142142/dsh-plugin-vscode/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
