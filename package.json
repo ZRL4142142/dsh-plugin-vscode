@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-vscode",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "VS Code Web tab in the DSH right sidebar; installs and manages a local VS Code Server for Linux, macOS, and Windows.",
   "license": "MIT",
   "author": "ZRL4142142",
@@ -43,6 +43,7 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "NOTICE"
   ],

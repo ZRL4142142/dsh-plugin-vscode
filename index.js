@@ -13,6 +13,7 @@ import {
 	appendFileSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -25,7 +26,6 @@ import z from "@deepseek-ai/schemastery";
 import { archiveName, detectPlatform, downloadUrl } from "./lib/platform.js";
 import { download, extract } from "./lib/download.js";
 import {
-	buildUrl,
 	forgetPid,
 	killTree,
 	launchServer,
@@ -64,6 +64,8 @@ const STATE_FILE = "state.json";
 const TOKEN_FILE = "connection-token";
 const LOG_FILE = "dsh-vscode.log";
 const MAX_RESTARTS = 5;
+/** A server that has not reported its listener by then will not come up. */
+const START_TIMEOUT_MS = 45000;
 const RESTART_DELAY_MS = 2000;
 /** Statuses a user action can resume with another boot. */
 const RETRYABLE_STATUS = new Set(["failed", "missing", "needs-license"]);
@@ -118,7 +120,7 @@ function resolveConfig(raw, ctx) {
 		host,
 		port: int(raw.port, 18080),
 		basePath: normalizeBasePath(str(raw.serverBasePath, "/")),
-		folder: str(raw.folder, "") || ctx.get?.("workingDirectory")?.defaultDirectory || homedir(),
+		folder: str(raw.folder, ""),
 		downloadBase: str(raw.downloadBase, "https://update.code.visualstudio.com"),
 		quality: QUALITIES.includes(quality) ? quality : "stable",
 		telemetryLevel: TELEMETRY_LEVELS.includes(telemetryLevel) ? telemetryLevel : "off",
@@ -220,9 +222,16 @@ export function apply(ctx, rawConfig) {
 		total: undefined,
 		version: undefined,
 		restarts: 0,
+		lastError: "",
+		noRestart: false,
 	};
 	let child;
 	let ownedPid;
+	let startTimer;
+	/** The folder a tab opens, resolved when it is asked for. */
+	const currentFolder = () =>
+		config.folder || ctx.get?.("workingDirectory")?.defaultDirectory || homedir();
+
 	let timer;
 	let disposed = false;
 	let booting;
@@ -236,15 +245,50 @@ export function apply(ctx, rawConfig) {
 		else log(`status: ${status}`);
 	};
 
+	/** Stop retrying and report a failure the child is still holding us to. */
+	const failNow = (message) => {
+		state.noRestart = true;
+		setStatus("failed", message);
+		clearTimeout(startTimer);
+		startTimer = undefined;
+		const running = child;
+		child = undefined;
+		if (running?.pid !== undefined) killTree(running.pid, "SIGTERM");
+	};
+
 	const readVersion = () => {
 		const product = readJson(path.join(config.serverDir, "product.json"));
 		state.version = typeof product.version === "string" ? product.version : undefined;
 		return typeof product.commit === "string" ? product.commit : undefined;
 	};
 
+	const serverMain = (dir) => path.join(dir, "out", "server-main.js");
+
+	/**
+	 * The directory holding `out/server-main.js`: the configured one, or the
+	 * single extracted folder inside it when a caller passed the parent.
+	 */
+	const locateServer = () => {
+		if (existsSync(serverMain(config.serverDir))) return config.serverDir;
+		try {
+			for (const entry of readdirSync(config.serverDir, { withFileTypes: true })) {
+				if (!entry.isDirectory()) continue;
+				const nested = path.join(config.serverDir, entry.name);
+				if (existsSync(serverMain(nested))) return nested;
+			}
+		} catch {}
+		return undefined;
+	};
+
 	/** Download and unpack the server unless an installation already exists. */
 	const ensureInstalled = async () => {
-		if (existsSync(path.join(config.serverDir, "out", "server-main.js"))) {
+		const installed = locateServer();
+		if (installed !== undefined) {
+			if (installed !== config.serverDir) {
+				log(`using server found in ${installed}`);
+				config.serverDir = installed;
+				server.serverDir = installed;
+			}
 			readVersion();
 			return true;
 		}
@@ -279,7 +323,6 @@ export function apply(ctx, rawConfig) {
 			await extract(archivePath, platform.archive, config.serverDir);
 			rmSync(archivePath, { force: true });
 		} catch (error) {
-			rmSync(archivePath, { force: true });
 			if (disposed) return false;
 			setStatus("failed", error?.message ?? String(error));
 			return false;
@@ -290,11 +333,16 @@ export function apply(ctx, rawConfig) {
 	};
 
 	const spawnServer = () => {
-		state.restarts = 0;
 		child = launchServer(server, scrubbedEnv());
 		ownedPid = child.pid;
 		rememberPid(config.dataDir, child.pid);
 		log(`starting pid ${child.pid} on ${config.host}:${config.port}`);
+		clearTimeout(startTimer);
+		startTimer = setTimeout(() => {
+			startTimer = undefined;
+			if (disposed || state.status === "ready") return;
+			failNow(`VS Code Server did not report its listener within ${START_TIMEOUT_MS / 1000}s; see ${path.join(config.dataDir, LOG_FILE)}`);
+		}, START_TIMEOUT_MS);
 		for (const stream of [child.stdout, child.stderr]) {
 			stream.setEncoding("utf8");
 			let pending = "";
@@ -312,9 +360,15 @@ export function apply(ctx, rawConfig) {
 		child.on("exit", (code, signal) => {
 			log(`exited: code=${code} signal=${signal}`);
 			child = undefined;
-			if (disposed) return;
+			clearTimeout(startTimer);
+			startTimer = undefined;
+			if (disposed || state.noRestart) return;
 			if (!config.autoRestart || state.restarts >= MAX_RESTARTS) {
-				setStatus("failed", `VS Code Server exited (code ${code ?? "none"}, signal ${signal ?? "none"}); see ${path.join(config.dataDir, LOG_FILE)}`);
+				setStatus("failed", [
+					`VS Code Server exited (code ${code ?? "none"}, signal ${signal ?? "none"})`,
+					state.lastError,
+					`see ${path.join(config.dataDir, LOG_FILE)}`,
+				].filter(Boolean).join("; "));
 				return;
 			}
 			state.restarts += 1;
@@ -331,8 +385,20 @@ export function apply(ctx, rawConfig) {
 		log(text);
 		if (text.includes("Extension host agent listening on")) {
 			state.restarts = 0;
+			clearTimeout(startTimer);
+			startTimer = undefined;
+			state.lastError = "";
 			state.message = "";
 			setStatus("ready");
+			return;
+		}
+		if (/EADDRINUSE|address already in use/i.test(text)) {
+			state.lastError = text.slice(0, 300);
+			failNow(`port ${config.port} is already in use; set another port in the plugin settings`);
+			return;
+		}
+		if (state.status !== "ready" && /error/i.test(text)) {
+			state.lastError = text.slice(0, 300);
 		}
 	};
 
@@ -379,6 +445,8 @@ export function apply(ctx, rawConfig) {
 		if (retry && RETRYABLE_STATUS.has(state.status)) {
 			booting = undefined;
 			state.status = "idle";
+			state.noRestart = false;
+			state.lastError = "";
 		}
 		booting ??= boot().catch((error) => setStatus("failed", error?.message ?? String(error)));
 		return booting;
@@ -412,7 +480,7 @@ export function apply(ctx, rawConfig) {
 				port: config.port,
 				token: token.token,
 				basePath: config.basePath,
-				folder: config.folder,
+				folder: currentFolder(),
 				fallbackHost: webServerHost(ctx) || "127.0.0.1",
 				licenseUrl: LICENSE_URL,
 				privacyUrl: PRIVACY_URL,
@@ -461,6 +529,7 @@ export function apply(ctx, rawConfig) {
 			disposed = true;
 			downloads.abort();
 			if (timer !== undefined) clearTimeout(timer);
+			clearTimeout(startTimer);
 			state.status = "idle";
 			forgetPid(config.dataDir);
 			const pid = child?.pid ?? ownedPid;

@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({
 			"failed.title": "VS Code 服务没有启动",
 			"failed.retry": "重试",
 			"stale": "页面还没拿到 VS Code 的连接信息，请刷新页面",
+			"actionFailed": "操作没成功，请再试一次",
 			"progress": "{received} / {total}",
 		};
 		const en = {
@@ -63,6 +64,7 @@ window.__ModuleLoader__.load({
 			"failed.title": "The VS Code server is not running",
 			"failed.retry": "Retry",
 			"stale": "This page has no VS Code connection details yet; reload the page",
+			"actionFailed": "That did not work; try again",
 			"progress": "{received} / {total}",
 		};
 
@@ -240,9 +242,25 @@ window.__ModuleLoader__.load({
 		function VscodeBody({ useTabInfo, t }) {
 			const { tab } = useTabInfo();
 			const config = globalThis.__DSH_VSCODE_CONFIG__;
-			const [health, resume] = useHealth(config, true);
+			const [health, resume] = useHealth(config, tab.visible !== false);
 			const [epoch, setEpoch] = useState(0);
-			const status = health.status;
+			const [actionError, setActionError] = useState(false);
+			// Desktop serves the app from its own scheme, where the health route may
+			// be unreachable; after a grace period let the editor frame try anyway.
+			const [fallback, setFallback] = useState(false);
+			useEffect(() => {
+				if (/^https?:$/.test(window.location.protocol)) return undefined;
+				const timer = setTimeout(() => setFallback(true), 5000);
+				return () => clearTimeout(timer);
+			}, []);
+			const status = health.status === "idle" && fallback ? "ready" : health.status;
+			const run = (body) => {
+				setActionError(false);
+				void post(config.startPath, body).then((answer) => {
+					if (answer === undefined) setActionError(true);
+					resume();
+				});
+			};
 
 			useEffect(
 				() => tab.actions.bindCommands({ refresh: () => setEpoch((value) => value + 1) }),
@@ -298,7 +316,7 @@ window.__ModuleLoader__.load({
 								key: "accept",
 								type: "button",
 								style: button,
-								onClick: () => void post(config.startPath, { acceptLicense: true }).then(resume),
+								onClick: () => run({ acceptLicense: true }),
 							},
 							t("needsLicense.accept"),
 						),
@@ -314,7 +332,7 @@ window.__ModuleLoader__.load({
 								key: "download",
 								type: "button",
 								style: button,
-								onClick: () => void post(config.startPath, { download: true }).then(resume),
+								onClick: () => run({ download: true }),
 							},
 							t("missing.download"),
 						),
@@ -333,7 +351,7 @@ window.__ModuleLoader__.load({
 								key: "retry",
 								type: "button",
 								style: button,
-								onClick: () => void post(config.startPath, { retry: true }).then(resume),
+								onClick: () => run({ retry: true }),
 							},
 							t("failed.retry"),
 						),
@@ -349,7 +367,9 @@ window.__ModuleLoader__.load({
 					];
 			}
 
-			return h(Card, { t }, content);
+			return h(Card, { t }, actionError
+				? [...(Array.isArray(content) ? content : [content]), h("div", { key: "action-error", style: { ...text, color: "var(--dsw-alias-state-error-primary)" } }, t("actionFailed"))]
+				: content);
 		}
 
 		return {

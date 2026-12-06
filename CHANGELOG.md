@@ -1,0 +1,41 @@
+# 更新记录
+
+## 1.0.2
+
+- 修复：端口被占用时页签一直停在「正在启动」。现在 VS Code Server 的 `EADDRINUSE` 会直接报「端口已被占用」，不再重试，也不会留下僵留进程。
+- 修复：重启计数在每次启动时被清零，导致持续失败会无限重启。现在只有服务真正开始监听才清零。
+- 新增：启动看门狗——45 秒内没有报出监听端口就判定失败，并附上日志里的最后一条错误。
+- 新增：`serverDir` 指向解压出来的父目录时，自动往下找一层 `out/server-main.js`。
+- 修复：打开目录在插件激活时就解析，可能拿到 `~` 而不是 DSH 工作目录；现在改为打开页签时解析。
+- 修复：解压失败时不再删掉已下载的压缩包，重试只重新解压。
+- 修复：桌面端（`dsh-app://` 来源）拿不到健康状态时一直显示「正在启动」；现在 5 秒后直接挂载编辑器。
+
+## 1.0.1
+
+- README 增加使用场景；市场简介改为场景化文案（8 种语言）。
+
+## 1.0.0
+
+- 首个版本：右侧栏 VS Code 页签、跨平台自动下载、许可确认、断点续传、连接令牌、进程守护。
+
+---
+
+# Changelog
+
+## 1.0.2
+
+- Fix: a busy port left the tab at "Starting" forever. `EADDRINUSE` from the server now reports the port conflict, stops retrying, and leaves no stray process.
+- Fix: the restart counter reset on every spawn, so a persistent failure restarted forever. It now resets only once the server reports its listener.
+- New: a 45-second startup watchdog fails the start and quotes the last error log line.
+- New: `serverDir` may point at the extracted parent directory; the server is found one level down.
+- Fix: the open folder was resolved at activation, which could yield `~` instead of the DSH working directory; it is resolved when a tab opens.
+- Fix: a failed extraction no longer deletes the downloaded archive, so a retry only re-extracts.
+- Fix: on Desktop (`dsh-app://` origin) with no health data the tab stayed at "Starting"; it now mounts the editor after five seconds.
+
+## 1.0.1
+
+- README use cases; scenario-driven marketplace summaries in eight locales.
+
+## 1.0.0
+
+- First release: right-sidebar VS Code tab, cross-platform download, license confirmation, resumable download, connection token, process supervision.
