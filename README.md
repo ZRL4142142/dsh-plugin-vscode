@@ -26,6 +26,18 @@
 2. 首次会提示接受许可条款，点「同意并继续」后开始下载（约 250 MB）。
 3. 下载完成后自动启动并打开编辑器；第一次会询问是否信任文件夹。
 
+## 字体
+
+插件内置 **JetBrains Mono**（latin 与 latin-ext 子集，400/700 两档）。启动时把字体复制到 VS Code 的静态目录，在 `workbench.css` 末尾加 `@font-face`；如果你还没自己设置字体，还会把这几项写进用户设置（已有的值不会被覆盖）：
+
+```json
+"editor.fontFamily": "'JetBrains Mono', 'Droid Sans Mono', monospace",
+"editor.fontLigatures": true,
+"terminal.integrated.fontFamily": "'JetBrains Mono', monospace"
+```
+
+配置 `font: false` 可以完全关掉。字体按 SIL Open Font License 1.1 分发，全文见 `fonts/OFL.txt`。
+
 ## 语言包与版本
 
 插件会读取 VS Code 的扩展目录，检查已安装语言包的版本（如 `1.148.x`）是否与当前 VS Code（如 `1.149.0`）匹配。不匹配时编辑器上方会出现一条提示，日志里也会记录一条警告：语言包比 VS Code 慢一个版本时，界面文字会错位成别的词、`{0}` 占位符也不会被替换。处理方式是等官方发布对应版本的语言包并在扩展里更新，或先禁用它。
@@ -48,6 +60,7 @@
 | `autoStart` | `false` | 设为 `true` 则随引擎启动服务，而不是等打开页签 |
 | `autoDownload` | `true` | 设为 `false` 则只提示，由用户点击下载 |
 | `autoRestart` | `true` | 服务异常退出后自动重启（最多 5 次） |
+| `font` | `true` | 内置 JetBrains Mono：装进 workbench 并作为默认字体 |
 
 ## 已知限制
 
@@ -90,6 +103,18 @@ Adds a **VS Code** tab to the DSH Web right sidebar. The plugin installs and run
 2. Accept the license terms when prompted; the download (about 250 MB) starts.
 3. The editor opens once the server is up; VS Code asks whether to trust the folder on first open.
 
+## Font
+
+The plugin bundles **JetBrains Mono** (latin and latin-ext subsets, weights 400 and 700). On start it copies the files into VS Code's static directory and appends `@font-face` rules to `workbench.css`; when you have not chosen a font yourself it also writes these defaults into your user settings (existing values are never overwritten):
+
+```json
+"editor.fontFamily": "'JetBrains Mono', 'Droid Sans Mono', monospace",
+"editor.fontLigatures": true,
+"terminal.integrated.fontFamily": "'JetBrains Mono', monospace"
+```
+
+Set `font: false` to turn it off. The font is distributed under the SIL Open Font License 1.1; the full text is in `fonts/OFL.txt`.
+
 ## Language packs and versions
 
 The plugin reads VS Code's extension directory and checks whether each installed language pack (for example `1.148.x`) matches the running VS Code (for example `1.149.0`). On a mismatch it shows a notice above the editor and writes one warning to the log: a language pack one release behind VS Code produces wrong labels and unresolved `{0}` placeholders. Wait for the matching language pack release and update it in Extensions, or disable it for now.
@@ -112,6 +137,7 @@ The plugin declares its config schema, so every field can be edited in the app's
 | `autoStart` | `false` | `true` starts the server with the engine instead of on first use |
 | `autoDownload` | `true` | `false` asks before downloading |
 | `autoRestart` | `true` | Restart the server after an unexpected exit (up to 5 times) |
+| `font` | `true` | Bundle JetBrains Mono into the workbench and use it by default |
 
 ## Known limitations
 

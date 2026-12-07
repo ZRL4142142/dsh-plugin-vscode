@@ -1,5 +1,9 @@
 # 更新记录
 
+## 1.2.0
+
+- 新增：内置 JetBrains Mono（latin / latin-ext，400/700），启动时装进 workbench 的 CSS，并在用户没自定义字体时把编辑器、终端字体默认成它；`font: false` 可关闭。
+
 ## 1.1.0
 
 - 新增：检查已安装语言包的版本与 VS Code 是否匹配，不匹配时在编辑器上方提示并写日志（语言包落后一个版本会让界面文字错位、`{0}` 不被替换）。
@@ -25,6 +29,10 @@
 ---
 
 # Changelog
+
+## 1.2.0
+
+- New: bundled JetBrains Mono (latin / latin-ext, 400 and 700) installed into the workbench stylesheet, defaulting the editor and terminal font when the user has not chosen one; `font: false` turns it off.
 
 ## 1.1.0
 

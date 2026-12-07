@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import {
 	appendFileSync,
 	existsSync,
+	copyFileSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -21,6 +22,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import z from "@deepseek-ai/schemastery";
 import { archiveName, detectPlatform, downloadUrl } from "./lib/platform.js";
@@ -53,6 +55,7 @@ export const Config = z.object({
 	autoStart: z.boolean().default(false).description("Start the server with the engine instead of on first use."),
 	autoDownload: z.boolean().default(true).description("Download automatically on first use; otherwise ask in the tab."),
 	autoRestart: z.boolean().default(true).description("Restart the server after an unexpected exit."),
+	font: z.boolean().default(true).description("Serve the bundled JetBrains Mono to the editor and use it unless you set a font yourself."),
 });
 
 const HEALTH_PATH = "/dsh-vscode/health";
@@ -61,6 +64,20 @@ const GLOBAL_NAME = "__DSH_VSCODE_CONFIG__";
 const LICENSE_URL = "https://aka.ms/vscode-server-license";
 const PRIVACY_URL = "https://privacy.microsoft.com/en-us/privacystatement";
 const STATE_FILE = "state.json";
+const FONT_MARKER = "/* dsh-vscode: font jetbrains-mono */";
+/** Subsets copied beside the workbench stylesheet; names must stay in sync with the CSS below. */
+const FONT_FILES = [
+	["jetbrains-mono-latin-400.woff2", "400", "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD"],
+	["jetbrains-mono-latin-ext-400.woff2", "400", "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF"],
+	["jetbrains-mono-latin-700.woff2", "700", "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD"],
+	["jetbrains-mono-latin-ext-700.woff2", "700", "U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF"],
+];
+/** Settings keys the font needs, applied only when the user has not set them. */
+const FONT_SETTINGS = {
+	"editor.fontFamily": "'JetBrains Mono', 'Droid Sans Mono', monospace",
+	"editor.fontLigatures": true,
+	"terminal.integrated.fontFamily": "'JetBrains Mono', monospace",
+};
 const TOKEN_FILE = "connection-token";
 const LOG_FILE = "dsh-vscode.log";
 const MAX_RESTARTS = 5;
@@ -163,6 +180,7 @@ function resolveConfig(raw, ctx) {
 		autoStart: raw.autoStart === true,
 		autoDownload: raw.autoDownload !== false,
 		autoRestart: raw.autoRestart !== false,
+		font: raw.font !== false,
 	};
 }
 
@@ -234,6 +252,7 @@ function readJsonBody(req) {
  */
 export function apply(ctx, rawConfig) {
 	const config = resolveConfig(rawConfig || {}, ctx);
+	config.pluginDir = path.dirname(fileURLToPath(import.meta.url));
 	mkdirSync(config.dataDir, { recursive: true });
 	const token = ensureToken(config.dataDir);
 	const log = openLog(config.dataDir);
@@ -302,6 +321,61 @@ export function apply(ctx, rawConfig) {
 			}
 		}
 		return typeof product.commit === "string" ? product.commit : undefined;
+	};
+
+	/**
+	 * Ship the bundled JetBrains Mono into the served workbench and, unless the
+	 * user already chose a font, point the editor and terminal at it.
+	 */
+	const applyFont = () => {
+		if (!config.font) return;
+		const cssDir = path.join(config.serverDir, "out", "vs", "code", "browser", "workbench");
+		const cssFile = path.join(cssDir, "workbench.css");
+		if (!existsSync(cssFile)) {
+			log(`font: no workbench stylesheet under ${cssDir}`);
+			return;
+		}
+		const rules = FONT_FILES.map(([source, weight, range]) => {
+			const target = `dsh-vscode-${source}`;
+			try {
+				copyFileSync(path.join(config.pluginDir, "fonts", source), path.join(cssDir, target));
+			} catch (error) {
+				log(`font: cannot copy ${source}: ${error?.message ?? error}`);
+				return "";
+			}
+			return `@font-face{font-family:'JetBrains Mono';font-style:normal;font-display:swap;font-weight:${weight};src:url('./${target}') format('woff2');unicode-range:${range};}`;
+		}).join("\n");
+		if (rules === "" || existsSync(cssFile) === false) return;
+		const css = readFileSync(cssFile, "utf8");
+		if (!css.includes(FONT_MARKER)) {
+			appendFileSync(cssFile, `\n${FONT_MARKER}\n${rules}\n`);
+			log("font: JetBrains Mono installed into the workbench");
+		}
+		const settingsFile = path.join(config.serverDataDir, "data", "User", "settings.json");
+		let settings = {};
+		if (existsSync(settingsFile)) {
+			try {
+				settings = JSON.parse(readFileSync(settingsFile, "utf8"));
+			} catch {
+				log(`font: ${settingsFile} is not plain JSON; leaving it alone`);
+				return;
+			}
+		}
+		let changed = false;
+		for (const [key, value] of Object.entries(FONT_SETTINGS)) {
+			if (settings[key] === undefined) {
+				settings[key] = value;
+				changed = true;
+			}
+		}
+		if (!changed) return;
+		try {
+			mkdirSync(path.dirname(settingsFile), { recursive: true });
+			writeFileSync(settingsFile, `${JSON.stringify(settings, null, "\t")}\n`);
+			log("font: editor.fontFamily and terminal.integrated.fontFamily defaulted to JetBrains Mono");
+		} catch (error) {
+			log(`font: cannot write ${settingsFile}: ${error?.message ?? error}`);
+		}
 	};
 
 	const serverMain = (dir) => path.join(dir, "out", "server-main.js");
@@ -479,6 +553,7 @@ export function apply(ctx, rawConfig) {
 		// confirmation and `acceptLicenseTerms` are the two ways to have done so.
 		server.acceptLicenseTerms = true;
 		if (disposed || !(await ensureInstalled())) return;
+		applyFont();
 		await startOrAdopt();
 	};
 
