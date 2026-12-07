@@ -26,6 +26,10 @@
 2. 首次会提示接受许可条款，点「同意并继续」后开始下载（约 250 MB）。
 3. 下载完成后自动启动并打开编辑器；第一次会询问是否信任文件夹。
 
+## 锁定 VS Code 版本
+
+语言包通常比 VS Code 慢一版，跨版本会串行错位。想在中文界面下稳定使用，把 `vscodeVersion` 设成语言包对应的版本（如 `1.148.0`）：插件通过 GitHub 的发布 tag 解析出 commit，从微软的 `commit:<commit>` 地址下载，并装到 `server-<版本>` 目录，之后可以随时切回最新版。
+
 ## 字体
 
 插件内置 **JetBrains Mono**（latin 与 latin-ext 子集，400/700 两档）。启动时把字体复制到 VS Code 的静态目录，在 `workbench.css` 末尾加 `@font-face`；如果你还没自己设置字体，还会把这几项写进用户设置（已有的值不会被覆盖）：
@@ -61,6 +65,7 @@
 | `autoDownload` | `true` | 设为 `false` 则只提示，由用户点击下载 |
 | `autoRestart` | `true` | 服务异常退出后自动重启（最多 5 次） |
 | `font` | `true` | 内置 JetBrains Mono：装进 workbench 并作为默认字体 |
+| `vscodeVersion` | 空（最新稳定版） | 锁定 VS Code 版本，例如 `1.148.0`；装到 `server-<版本>` 目录 |
 
 ## 已知限制
 
@@ -103,6 +108,10 @@ Adds a **VS Code** tab to the DSH Web right sidebar. The plugin installs and run
 2. Accept the license terms when prompted; the download (about 250 MB) starts.
 3. The editor opens once the server is up; VS Code asks whether to trust the folder on first open.
 
+## Pinning a VS Code release
+
+Language packs usually trail VS Code by one release, and a mismatch garbles labels. To keep a translated UI stable, set `vscodeVersion` to the release your language pack targets (for example `1.148.0`): the plugin resolves the release tag to a commit through GitHub, downloads `commit:<commit>` from Microsoft, and installs it under `server-<version>`, so switching back to latest later is a config change.
+
 ## Font
 
 The plugin bundles **JetBrains Mono** (latin and latin-ext subsets, weights 400 and 700). On start it copies the files into VS Code's static directory and appends `@font-face` rules to `workbench.css`; when you have not chosen a font yourself it also writes these defaults into your user settings (existing values are never overwritten):
@@ -138,6 +147,7 @@ The plugin declares its config schema, so every field can be edited in the app's
 | `autoDownload` | `true` | `false` asks before downloading |
 | `autoRestart` | `true` | Restart the server after an unexpected exit (up to 5 times) |
 | `font` | `true` | Bundle JetBrains Mono into the workbench and use it by default |
+| `vscodeVersion` | empty (latest stable) | Pin a VS Code release, e.g. `1.148.0`; installed under `server-<version>` |
 
 ## Known limitations
 

@@ -55,6 +55,7 @@ export const Config = z.object({
 	autoStart: z.boolean().default(false).description("Start the server with the engine instead of on first use."),
 	autoDownload: z.boolean().default(true).description("Download automatically on first use; otherwise ask in the tab."),
 	autoRestart: z.boolean().default(true).description("Restart the server after an unexpected exit."),
+	vscodeVersion: z.string().default("").description("VS Code release to pin, for example \"1.148.0\"; empty follows the latest stable."),
 	font: z.boolean().default(true).description("Serve the bundled JetBrains Mono to the editor and use it unless you set a font yourself."),
 });
 
@@ -166,7 +167,10 @@ function resolveConfig(raw, ctx) {
 	return {
 		platform: detectPlatform(),
 		dataDir,
-		serverDir: userServerDir !== "" ? userServerDir : path.join(dataDir, "server"),
+		serverDir:
+			userServerDir !== ""
+				? userServerDir
+				: path.join(dataDir, str(raw.vscodeVersion, "") === "" || raw.vscodeVersion === "latest" ? "server" : `server-${str(raw.vscodeVersion, "")}`),
 		userServerDir: userServerDir !== "",
 		serverDataDir: path.join(dataDir, "vscode-data"),
 		host,
@@ -181,6 +185,7 @@ function resolveConfig(raw, ctx) {
 		autoDownload: raw.autoDownload !== false,
 		autoRestart: raw.autoRestart !== false,
 		font: raw.font !== false,
+		vscodeVersion: raw.vscodeVersion === "latest" ? "" : str(raw.vscodeVersion, ""),
 	};
 }
 
@@ -279,6 +284,7 @@ export function apply(ctx, rawConfig) {
 		lastError: "",
 		noRestart: false,
 		languagePacks: [],
+		commits: readJson(stateFile).commits ?? {},
 	};
 	let child;
 	let ownedPid;
@@ -417,6 +423,15 @@ export function apply(ctx, rawConfig) {
 			return false;
 		}
 		const { platform } = config;
+		let pinnedCommit;
+		if (config.vscodeVersion !== "") {
+			try {
+				pinnedCommit = await resolveCommit(config.vscodeVersion, state.commits, () => writeJson(stateFile, { ...readJson(stateFile), commits: state.commits }));
+			} catch (error) {
+				setStatus("failed", error?.message ?? String(error));
+				return false;
+			}
+		}
 		const archivePath = path.join(
 			config.dataDir,
 			"download",
@@ -424,10 +439,13 @@ export function apply(ctx, rawConfig) {
 		);
 		try {
 			setStatus("downloading");
-			log(`downloading ${downloadUrl(config.downloadBase, platform.build, config.quality)}`);
+			log(`downloading ${source}`);
 			state.received = 0;
 			state.total = undefined;
-			await download(downloadUrl(config.downloadBase, platform.build, config.quality), archivePath, {
+			const source = pinnedCommit
+				? `${config.downloadBase.replace(/\/+$/, "")}/commit:${pinnedCommit}/${platform.build}/${config.quality}`
+				: downloadUrl(config.downloadBase, platform.build, config.quality);
+			await download(source, archivePath, {
 				signal: downloads.signal,
 				onProgress: ({ received, total }) => {
 					state.received = received;

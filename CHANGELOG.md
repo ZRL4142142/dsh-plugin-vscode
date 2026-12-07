@@ -1,5 +1,9 @@
 # 更新记录
 
+## 1.3.0
+
+- 新增：`vscodeVersion` 锁定 VS Code 版本（如 `1.148.0`）。通过 GitHub 的发布 tag 解析 commit，从 `commit:<commit>` 地址下载，装在 `server-<版本>` 目录，方便让语言包与编辑器版本保持一致。
+
 ## 1.2.0
 
 - 新增：内置 JetBrains Mono（latin / latin-ext，400/700），启动时装进 workbench 的 CSS，并在用户没自定义字体时把编辑器、终端字体默认成它；`font: false` 可关闭。
@@ -29,6 +33,10 @@
 ---
 
 # Changelog
+
+## 1.3.0
+
+- New: `vscodeVersion` pins a VS Code release (for example `1.148.0`): the tag is resolved to a commit through GitHub, downloaded from `commit:<commit>`, and installed under `server-<version>` so a language pack can match the editor.
 
 ## 1.2.0
 
