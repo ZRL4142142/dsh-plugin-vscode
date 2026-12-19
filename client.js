@@ -3,8 +3,10 @@
  *
  * The body polls the Host's status route, shows installation progress and the
  * license prompt, and mounts one unsandboxed iframe once the server is ready.
- * The connection token arrives only through the index injection
- * (`__DSH_VSCODE_CONFIG__`), which the Host renders for authenticated pages.
+ * The editor is served from the DSH origin at the mount path the Host reports;
+ * the mount path comes from the authenticated `/dsh-vscode/config` route, with
+ * the index injection (`__DSH_VSCODE_CONFIG__`) as a fast path. A page created
+ * before the plugin loaded therefore still finds the editor.
  */
 window.__ModuleLoader__.load({
 	id: "dsh-plugin-vscode",
@@ -14,6 +16,9 @@ window.__ModuleLoader__.load({
 		const { useEffect, useState } = React;
 
 		const ID = "dsh-plugin-vscode";
+		const CONFIG_PATH = "/dsh-vscode/config";
+		const HEALTH_PATH = "/dsh-vscode/health";
+		const START_PATH = "/dsh-vscode/start";
 		const KIND = "vscode";
 		const NS = "dsh-vscode";
 		/** Statuses that wait for the user instead of changing on their own. */
@@ -40,7 +45,7 @@ window.__ModuleLoader__.load({
 			"unsupported": "Microsoft 没有提供适用于 {platform} 的 VS Code Server",
 			"failed.title": "VS Code 服务没有启动",
 			"failed.retry": "重试",
-			"stale": "页面还没拿到 VS Code 的连接信息，请刷新页面",
+			"stale": "还没有拿到编辑器地址，正在重试…",
 			"actionFailed": "操作没成功，请再试一次",
 			"langPack.mismatch": "语言包 {pack} 与 VS Code {server} 不匹配，界面文字可能错乱。可在扩展里禁用它，或等它出 {server} 版本。",
 			"langPack.dismiss": "知道了",
@@ -65,7 +70,7 @@ window.__ModuleLoader__.load({
 			"unsupported": "Microsoft publishes no VS Code Server for {platform}",
 			"failed.title": "The VS Code server is not running",
 			"failed.retry": "Retry",
-			"stale": "This page has no VS Code connection details yet; reload the page",
+			"stale": "No editor address yet; retrying…",
 			"actionFailed": "That did not work; try again",
 			"langPack.mismatch": "Language pack {pack} does not match VS Code {server}; interface text may be wrong. Disable it in Extensions or wait for its {server} version.",
 			"langPack.dismiss": "Dismiss",
@@ -140,13 +145,25 @@ window.__ModuleLoader__.load({
 			return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 		}
 
-		/** Compose the workbench URL: token first (the server redirects to a cookie), then the folder. */
+		/**
+		 * The editor is served from the DSH origin at the mount path the host
+		 * advertises; the host attaches the connection token on the way through.
+		 * A desktop shell serves the page from its own scheme, which cannot reach
+		 * that mount path, so it talks to the loopback server directly instead.
+		 */
 		function workbenchUrl(config, folder) {
-			const browserHost = /^https?:$/.test(window.location.protocol) ? window.location.hostname : "";
-			const host = browserHost !== "" ? browserHost : config.fallbackHost || "127.0.0.1";
-			const url = new URL(`${config.protocol ?? "http:"}//${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${config.port}${config.basePath || "/"}`);
-			url.searchParams.set("tkn", config.token);
-			if (typeof folder === "string" && folder !== "") url.searchParams.set("folder", folder);
+			const basePath = config?.basePath || "/dsh-vscode/server";
+			const wanted = typeof folder === "string" && folder !== "" ? folder : "";
+			if (/^https?:$/.test(window.location.protocol)) {
+				const url = new URL(basePath.endsWith("/") ? basePath : `${basePath}/`, window.location.href);
+				if (wanted !== "") url.searchParams.set("folder", wanted);
+				return url.toString();
+			}
+			const port = Number.isInteger(config?.port) ? config.port : 18080;
+			const host = config?.directHost || "127.0.0.1";
+			const url = new URL(`http://${host.includes(":") ? `[${host}]` : host}:${port}${basePath}/`);
+			if (typeof config?.token === "string" && config.token !== "") url.searchParams.set("tkn", config.token);
+			if (wanted !== "") url.searchParams.set("folder", wanted);
 			return url.toString();
 		}
 
@@ -164,18 +181,58 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		/**
+		 * The editor lives on the DSH origin, so the browser needs only the mount
+		 * path. The injected global is a fast path; the endpoint is the truth and
+		 * works even when the page was rendered before the plugin loaded.
+		 */
+		function useConfig() {
+			const injected = globalThis.__DSH_VSCODE_CONFIG__;
+			const [config, setConfig] = useState(
+				injected && typeof injected.basePath === "string" ? { basePath: "/dsh-vscode/server", ...injected } : undefined,
+			);
+			const [epoch, setEpoch] = useState(0);
+			useEffect(() => {
+				let alive = true;
+				let timer;
+				const load = async () => {
+					try {
+						const response = await fetch(CONFIG_PATH, { cache: "no-store", credentials: "same-origin" });
+						if (response.ok) {
+							const next = await response.json();
+							if (!alive) return;
+							if (next && typeof next.basePath === "string") {
+								setConfig((old) => (old && old.basePath === next.basePath ? old : next));
+								return;
+							}
+						}
+					} catch {}
+					if (alive) timer = setTimeout(() => void load(), IDLE_INTERVAL_MS);
+				};
+				void load();
+				return () => {
+					alive = false;
+					clearTimeout(timer);
+				};
+			}, [epoch]);
+			return [config, () => setEpoch((value) => value + 1)];
+		}
+
 		/** Poll the status route until the status waits for the user or the server is ready. */
 		function useHealth(config, enabled) {
 			const [health, setHealth] = useState({ status: config ? "idle" : "stale" });
 			const [epoch, setEpoch] = useState(0);
 			useEffect(() => {
-				if (!config || !enabled) return undefined;
+				if (!enabled) return undefined;
 				let alive = true;
 				let timer;
 				let lastStatus = "idle";
 				const poll = async () => {
 					try {
-						const response = await fetch(config.healthPath, { cache: "no-store" });
+						const response = await fetch(config?.healthPath ?? HEALTH_PATH, {
+							cache: "no-store",
+							credentials: "same-origin",
+						});
 						if (response.ok) {
 							const next = await response.json();
 							if (!alive) return;
@@ -245,7 +302,7 @@ window.__ModuleLoader__.load({
 
 		function VscodeBody({ useTabInfo, t }) {
 			const { tab } = useTabInfo();
-			const config = globalThis.__DSH_VSCODE_CONFIG__;
+			const [config, reloadConfig] = useConfig();
 			const [health, resume] = useHealth(config, tab.visible !== false);
 			const [epoch, setEpoch] = useState(0);
 			const [actionError, setActionError] = useState(false);
@@ -258,17 +315,23 @@ window.__ModuleLoader__.load({
 				const timer = setTimeout(() => setFallback(true), 5000);
 				return () => clearTimeout(timer);
 			}, []);
-			const status = health.status === "idle" && fallback ? "ready" : health.status;
+			const resolved = health.status === "stale" && config ? "idle" : health.status;
+			const status = resolved === "idle" && fallback ? "ready" : resolved;
 			const run = (body) => {
 				setActionError(false);
-				void post(config.startPath, body).then((answer) => {
+				void post(config?.startPath ?? START_PATH, body).then((answer) => {
 					if (answer === undefined) setActionError(true);
 					resume();
 				});
 			};
 
 			useEffect(
-				() => tab.actions.bindCommands({ refresh: () => setEpoch((value) => value + 1) }),
+				() => tab.actions.bindCommands({
+					refresh: () => {
+						reloadConfig();
+						setEpoch((value) => value + 1);
+					},
+				}),
 				[tab.actions],
 			);
 

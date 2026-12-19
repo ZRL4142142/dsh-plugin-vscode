@@ -4,9 +4,14 @@
  * Owns one local VS Code Server (Microsoft's web build) behind a persisted
  * connection token. The server is installed on first use: downloaded for this
  * OS and architecture, unpacked under the plugin's data directory, then started
- * as the engine runs and stopped with it. Browser pages learn the connection
- * facts only through the index injection the Web GUI renders for authenticated
- * peers; the two HTTP routes carry status and accept actions, never the token.
+ * as the engine runs and stopped with it.
+ *
+ * Browsers reach the editor through the DSH Web server's own origin: a prefix
+ * route and its websocket route reverse-proxy to the loopback-only server, so
+ * a remote client needs no extra port. Pages learn the mount path from the
+ * index injection or, when the page outlived the injection, from the
+ * authenticated `/dsh-vscode/config` route. Both also carry the loopback port
+ * and token that a desktop shell (on its own scheme) uses directly.
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -27,6 +32,7 @@ import path from "node:path";
 import z from "@deepseek-ai/schemastery";
 import { archiveName, detectPlatform, downloadUrl } from "./lib/platform.js";
 import { download, extract } from "./lib/download.js";
+import { createProxy } from "./lib/proxy.js";
 import {
 	forgetPid,
 	killTree,
@@ -43,13 +49,13 @@ export const inject = ["webServer"];
 /** Settings the plugin details page shows; every field has a default. */
 export const Config = z.object({
 	folder: z.string().default("").description("Folder the editor opens; empty uses the DSH default working directory."),
-	host: z.string().default("auto").description("Listen address; auto follows the DSH web server."),
-	port: z.natural().min(1).max(65535).default(18080).description("Listen port."),
+	host: z.string().default("auto").description("Listen address of the internal server; auto binds loopback. Browsers reach the editor through the DSH Web server."),
+	port: z.natural().min(1).max(65535).default(18080).description("Internal server port; browsers never connect to it directly."),
 	dataDir: z.string().default("").description("Directory for the downloaded server, token, and logs; empty uses the OS user-data directory."),
 	serverDir: z.string().default("").description("Existing VS Code Server directory to use instead of downloading."),
 	downloadBase: z.string().default("https://update.code.visualstudio.com").description("Download origin; may be a mirror."),
 	quality: z.union([z.const("stable"), z.const("insider")]).default("stable").description("VS Code release channel."),
-	serverBasePath: z.string().default("/").description("Base path the server is served under."),
+	serverBasePath: z.string().default("/dsh-vscode/server").description("Path on the DSH Web server the editor is mounted under; \"/\" is not supported."),
 	telemetryLevel: z.union([z.const("off"), z.const("crash"), z.const("error"), z.const("all")]).default("off").description("Telemetry level passed to VS Code Server."),
 	acceptLicenseTerms: z.boolean().default(false).description("Skip the in-tab license prompt by accepting the VS Code Server terms here."),
 	autoStart: z.boolean().default(false).description("Start the server with the engine instead of on first use."),
@@ -61,6 +67,7 @@ export const Config = z.object({
 
 const HEALTH_PATH = "/dsh-vscode/health";
 const START_PATH = "/dsh-vscode/start";
+const CONFIG_PATH = "/dsh-vscode/config";
 const GLOBAL_NAME = "__DSH_VSCODE_CONFIG__";
 const LICENSE_URL = "https://aka.ms/vscode-server-license";
 const PRIVACY_URL = "https://privacy.microsoft.com/en-us/privacystatement";
@@ -149,19 +156,11 @@ function normalizeBasePath(value) {
 	return withLead.endsWith("/") ? withLead.slice(0, -1) : withLead;
 }
 
-/** The host name browsers use to reach the Web GUI, from its own origin. */
-function webServerHost(ctx) {
-	try {
-		return new URL(ctx.webServer.getOrigin()).hostname;
-	} catch {}
-	return typeof ctx.webServer?.host === "string" ? ctx.webServer.host : "";
-}
-
 function resolveConfig(raw, ctx) {
 	const dataDir = str(raw.dataDir, defaultDataDir());
 	const userServerDir = str(raw.serverDir, "");
 	let host = str(raw.host, "auto");
-	if (host === "auto") host = webServerHost(ctx) || "127.0.0.1";
+	if (host === "auto") host = "127.0.0.1";
 	const quality = str(raw.quality, "stable");
 	const telemetryLevel = str(raw.telemetryLevel, "off");
 	return {
@@ -175,7 +174,11 @@ function resolveConfig(raw, ctx) {
 		serverDataDir: path.join(dataDir, "vscode-data"),
 		host,
 		port: int(raw.port, 18080),
-		basePath: normalizeBasePath(str(raw.serverBasePath, "/")),
+		basePath: (() => {
+			const value = normalizeBasePath(str(raw.serverBasePath, "/dsh-vscode/server"));
+			// The mount path is a prefix route, so "/" cannot be one.
+			return value === "/" ? "/dsh-vscode/server" : value;
+		})(),
 		folder: str(raw.folder, ""),
 		downloadBase: str(raw.downloadBase, "https://update.code.visualstudio.com"),
 		quality: QUALITIES.includes(quality) ? quality : "stable",
@@ -273,6 +276,7 @@ export function apply(ctx, rawConfig) {
 		dataDir: config.serverDataDir,
 		telemetryLevel: config.telemetryLevel,
 		acceptLicenseTerms: config.acceptLicenseTerms,
+		basePath: config.basePath,
 	};
 	const state = {
 		status: "idle",
@@ -285,6 +289,7 @@ export function apply(ctx, rawConfig) {
 		noRestart: false,
 		languagePacks: [],
 		commits: readJson(stateFile).commits ?? {},
+		productSegment: undefined,
 	};
 	let child;
 	let ownedPid;
@@ -317,10 +322,19 @@ export function apply(ctx, rawConfig) {
 		if (running?.pid !== undefined) killTree(running.pid, "SIGTERM");
 	};
 
+	// Assigned once the websocket route table exists; readVersion may run before that.
+	let syncSocketRoute = () => {};
+
 	const readVersion = () => {
 		const product = readJson(path.join(config.serverDir, "product.json"));
 		state.version = typeof product.version === "string" ? product.version : undefined;
+		// The workbench derives its socket path from this segment.
+		state.productSegment =
+			typeof product.quality === "string" && typeof product.commit === "string"
+				? `${product.quality}-${product.commit}`
+				: undefined;
 		state.languagePacks = readLanguagePacks(config.serverDataDir, state.version);
+		syncSocketRoute();
 		for (const pack of state.languagePacks) {
 			if (!pack.matches) {
 				log(`language pack ${pack.id} ${pack.version} does not match VS Code ${state.version}; interface text may be wrong`);
@@ -606,23 +620,89 @@ export function apply(ctx, rawConfig) {
 		languagePacks: state.languagePacks,
 	});
 
-	ctx.on("webserver/index-inject", (table) => {
-		table.push({
-			kind: "global",
-			name: GLOBAL_NAME,
-			value: {
-				healthPath: HEALTH_PATH,
-				startPath: START_PATH,
-				port: config.port,
-				token: token.token,
-				basePath: config.basePath,
-				folder: currentFolder(),
-				fallbackHost: webServerHost(ctx) || "127.0.0.1",
-				licenseUrl: LICENSE_URL,
-				privacyUrl: PRIVACY_URL,
-			},
-		});
+	/**
+	 * Facts the browser needs: where the editor is mounted on the DSH origin,
+	 * plus the loopback address and token a desktop shell uses when its own
+	 * scheme cannot reach that mount path.
+	 */
+	const pageConfig = () => ({
+		healthPath: HEALTH_PATH,
+		startPath: START_PATH,
+		configPath: CONFIG_PATH,
+		basePath: config.basePath,
+		folder: currentFolder(),
+		port: config.port,
+		token: token.token,
+		directHost: "127.0.0.1",
+		licenseUrl: LICENSE_URL,
+		privacyUrl: PRIVACY_URL,
 	});
+
+	ctx.on("webserver/index-inject", (table) => {
+		table.push({ kind: "global", name: GLOBAL_NAME, value: pageConfig() });
+	});
+
+	const proxy = createProxy({
+		mountPath: config.basePath,
+		upstreamHost: "127.0.0.1",
+		upstreamPort: config.port,
+		token: token.token,
+		secure: ctx.webServer.protocol === "https:",
+	});
+
+	// The editor is served from the DSH Web server's own origin, so any client
+	// that can open DSH can open the editor without reaching the loopback port.
+	ctx.effect(() => ctx.webServer.register({
+		kind: "prefix",
+		path: config.basePath,
+		auth: "required",
+		handler: (req, res) => proxy.handler(req, res),
+	}), "dsh-vscode: editor route");
+
+	ctx.effect(() => ctx.webServer.registerUpgrade({
+		path: config.basePath,
+		auth: "required",
+		handler: (req, socket, head) => proxy.upgrade(req, socket, head),
+	}), "dsh-vscode: editor websocket");
+
+	// The workbench opens its socket under <basePath>/<quality>-<commit>, which
+	// is only known once the server is unpacked, so the route follows it.
+	let socketRouteDispose;
+	let socketRoutePath;
+	const registerSocketRoute = () => {
+		const segment = state.productSegment;
+		if (segment === undefined) return;
+		const path = `${config.basePath}/${segment}`;
+		if (socketRoutePath === path) return;
+		socketRouteDispose?.();
+		socketRoutePath = path;
+		socketRouteDispose = ctx.webServer.registerUpgrade({
+			path,
+			auth: "required",
+			handler: (req, socket, head) => proxy.upgrade(req, socket, head),
+		});
+		log(`editor socket route: ${path}`);
+	};
+	ctx.effect(() => () => {
+		socketRouteDispose?.();
+		socketRouteDispose = undefined;
+		socketRoutePath = undefined;
+	}, "dsh-vscode: editor socket route");
+	syncSocketRoute = registerSocketRoute;
+	registerSocketRoute();
+
+	ctx.effect(() => ctx.webServer.register({
+		kind: "exact",
+		path: CONFIG_PATH,
+		handler: (req, res) => {
+			if (req.method !== "GET" && req.method !== "HEAD") {
+				res.writeHead(405, { allow: "GET, HEAD" });
+				res.end();
+				return;
+			}
+			respond(req, res, 200, pageConfig());
+		},
+	}), "dsh-vscode: config route");
 
 	ctx.effect(() => ctx.webServer.register({
 		kind: "exact",

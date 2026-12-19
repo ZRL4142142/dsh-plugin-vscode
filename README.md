@@ -17,7 +17,7 @@
 
 - 支持 Linux（x64 / arm64 / armhf / Alpine arm64）、macOS（Apple Silicon、Intel）和 Windows（x64 / arm64）：首次使用时自动下载对应平台的 VS Code Server，之后随引擎启动、随引擎停止。
 - 首次使用前在页签里展示 Microsoft 的许可条款，由用户点击确认后才下载。
-- 服务只监听本机回环地址（默认），用随机连接令牌保护；令牌只注入给已登录的 DSH 页面。
+- 编辑器经 DSH 网页服务器的同源反向代理访问（默认挂在 `/dsh-vscode/server`），服务本身只监听本机回环地址：不用额外开放 18080 端口，远程电脑上的网页版和 HTTPS 部署也能直接用。
 - 下载和解压进度、失败原因和重试都在页签里显示。
 
 ## 使用
@@ -53,8 +53,9 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `folder` | DSH 默认工作目录 | 编辑器打开的目录 |
-| `host` | `auto` | 监听地址；`auto` 跟随 DSH 网页服务器的地址 |
-| `port` | `18080` | 监听端口 |
+| `host` | `auto` | 内部服务的监听地址；`auto` 绑定回环地址，浏览器经 DSH 网页服务器访问 |
+| `port` | `18080` | 内部服务监听端口 |
+| `serverBasePath` | `/dsh-vscode/server` | 编辑器在 DSH 网页服务器上的挂载路径，不能为 `/` |
 | `dataDir` | 系统用户数据目录下的 `dsh-vscode` | 下载的服务、令牌、日志所在目录 |
 | `serverDir` | 自动 | 指定已有的 VS Code Server 目录，则不再下载 |
 | `downloadBase` | `https://update.code.visualstudio.com` | 下载源，可换成镜像 |
@@ -67,10 +68,12 @@
 | `font` | `true` | 内置 JetBrains Mono：装进 workbench 并作为默认字体 |
 | `vscodeVersion` | 空（最新稳定版） | 锁定 VS Code 版本，例如 `1.148.0`；装到 `server-<版本>` 目录 |
 
+## 远程访问
+
+编辑器不单独暴露端口。浏览器打开 DSH 网页版的地址经过反向代理和 WebSocket 升级，编辑器页面里的服务器地址（`remoteAuthority`）、资源地址和 CSP 都按当前访问 DSH 的地址改写，所以手机、局域网里的电脑、SSH 端口转发后的浏览器看到的都是同一个可用的编辑器。
+
 ## 已知限制
 
-- VS Code Server 只提供 HTTP；DSH 网页版如果配置了 HTTPS，浏览器会拦截混合内容。
-- 通过 SSH / DSH Remote 连接远程主机时，服务运行在远程主机上，浏览器无法直接访问它的回环地址。
 - 编辑器主题由 VS Code 自己决定，不跟随 DSH 的明暗切换。
 - 日志在 `<dataDir>/dsh-vscode.log`。
 
@@ -99,7 +102,7 @@ Adds a **VS Code** tab to the DSH Web right sidebar. The plugin installs and run
 
 - Linux (x64 / arm64 / armhf / Alpine arm64), macOS (Apple Silicon and Intel), and Windows (x64 / arm64): the matching VS Code Server is downloaded on first use, then started and stopped with the engine.
 - The tab shows Microsoft's license terms before the first download; nothing is downloaded until the user agrees.
-- The server listens on loopback by default behind a random connection token that only authenticated DSH pages receive.
+- The editor is reached through a same-origin reverse proxy on the DSH Web server (mounted at `/dsh-vscode/server`), while the server itself binds loopback only: no extra port to open, and remote machines or HTTPS deployments work as they are.
 - Download and extraction progress, failure reasons, and retry are shown in the tab.
 
 ## Use
@@ -135,8 +138,9 @@ The plugin declares its config schema, so every field can be edited in the app's
 | Field | Default | Meaning |
 |---|---|---|
 | `folder` | DSH default working directory | Folder the editor opens |
-| `host` | `auto` | Listen address; `auto` follows the DSH web server |
-| `port` | `18080` | Listen port |
+| `host` | `auto` | Listen address of the internal server; `auto` binds loopback, browsers go through the DSH Web server |
+| `port` | `18080` | Internal server port |
+| `serverBasePath` | `/dsh-vscode/server` | Path the editor is mounted under on the DSH Web server; `/` is not supported |
 | `dataDir` | `dsh-vscode` under the OS user-data directory | Server download, token, and logs |
 | `serverDir` | automatic | Use an existing VS Code Server instead of downloading |
 | `downloadBase` | `https://update.code.visualstudio.com` | Download origin; may be a mirror |
@@ -149,10 +153,12 @@ The plugin declares its config schema, so every field can be edited in the app's
 | `font` | `true` | Bundle JetBrains Mono into the workbench and use it by default |
 | `vscodeVersion` | empty (latest stable) | Pin a VS Code release, e.g. `1.148.0`; installed under `server-<version>` |
 
+## Remote access
+
+The editor opens no separate port. A browser uses the address it already reaches DSH at: the reverse proxy forwards HTTP and WebSocket upgrades, and the editor page's server address (`remoteAuthority`), resource URLs, and CSP are rewritten to the address the browser used. Phones, other machines on the LAN, and browsers behind an SSH port forward all reach the same working editor.
+
 ## Known limitations
 
-- The server speaks HTTP only; an HTTPS DSH Web deployment blocks it as mixed content.
-- Over SSH or DSH Remote the server runs on the remote host, where the browser cannot reach its loopback address.
 - The editor theme follows VS Code, not the DSH theme.
 - Logs: `<dataDir>/dsh-vscode.log`.
 

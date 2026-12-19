@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.4.0
+
+- 修复：远程电脑打开 DSH 网页版的 VS Code 页签时一直显示「页面还没拿到 VS Code 的连接信息」。编辑器改走 DSH 网页服务器的同源反向代理（默认 `/dsh-vscode/server`），浏览器不再需要访问机器的 18080 端口。
+- 新增：代理会按当前访问地址改写 VS Code 返回页面里的 `remoteAuthority`、资源地址和 CSP，WebSocket 升级也走同一路径，所以远程电脑和 HTTPS 部署都能用。
+- 新增：已认证的 `/dsh-vscode/config` 接口。页面在插件加载之前就已打开时也能拿到挂载路径并自动重试，不再要求刷新。
+- 新增：`serverBasePath` 配置项；`host` 默认只绑定回环地址，`port` 变为内部端口。
+- 修复：桌面端（`dsh-app://`）仍直接连本机回环端口，行为不变。
+
 ## 1.3.0
 
 - 新增：`vscodeVersion` 锁定 VS Code 版本（如 `1.148.0`）。通过 GitHub 的发布 tag 解析 commit，从 `commit:<commit>` 地址下载，装在 `server-<版本>` 目录，方便让语言包与编辑器版本保持一致。
@@ -33,6 +41,14 @@
 ---
 
 # Changelog
+
+## 1.4.0
+
+- Fix: the VS Code tab on a remote machine's DSH Web showed "No VS Code connection details yet". The editor now goes through a same-origin reverse proxy on the DSH Web server (default `/dsh-vscode/server`), so the browser no longer needs to reach port 18080.
+- New: the proxy rewrites the `remoteAuthority`, resource URLs, and CSP in the page VS Code returns to the address the browser used, and forwards WebSocket upgrades on the same path, so remote machines and HTTPS deployments work.
+- New: an authenticated `/dsh-vscode/config` route. A page opened before the plugin loaded still learns the mount path and retries on its own, with no reload.
+- New: `serverBasePath` config; `host` now defaults to loopback only and `port` is an internal port.
+- Fix: desktop shells (`dsh-app://`) still connect to the loopback port directly, unchanged.
 
 ## 1.3.0
 
